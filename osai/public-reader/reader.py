@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import stat
+from contextlib import contextmanager
 from datetime import datetime
 from html import escape
 from http import HTTPStatus
@@ -24,6 +25,7 @@ ROOM_FIELDS = {"name": 1, "fname": 1, "teamId": 1, "prid": 1}
 MESSAGE_FIELDS = {"msg": 1, "u.name": 1, "u.username": 1, "ts": 1, "editedAt": 1,
                   "tcount": 1, "tmid": 1, "file": 1, "files": 1}
 ASSETS = Path(__file__).parent
+SHARED_SESSION = re.compile(r"(?:^|;)\s*osai_s=[^;\s]")
 
 
 def valid_id(value):
@@ -38,14 +40,19 @@ class Missing(Exception):
     pass
 
 
+class StorageUnavailable(Exception):
+    pass
+
+
 class Reader:
-    def __init__(self, database, uploads):
+    def __init__(self, database, uploads, objects=None):
         self.rooms = database["rocketchat_room"]
         self.messages = database["rocketchat_message"]
         self.uploads = database["rocketchat_uploads"]
         self.settings = database["rocketchat_settings"]
         self.teams = database["rocketchat_team"]
         self.upload_dir = uploads
+        self.objects = objects
 
     def enabled(self):
         return self.settings.find_one({"_id": "Accounts_AllowAnonymousRead", "value": True}, {"_id": 1}) is not None
@@ -87,12 +94,18 @@ class Reader:
         if not any(file_id == file["_id"] for file in post_files(post)):
             raise Missing
         upload = self.uploads.find_one(
-            {"_id": file_id, "rid": room_id, "store": "FileSystem:Uploads",
+            {"_id": file_id, "rid": room_id, "store": {"$in": ["FileSystem:Uploads", "AmazonS3:Uploads"]} if self.objects else "FileSystem:Uploads",
              "complete": True, "uploading": {"$ne": True}},
-            {"name": 1, "extension": 1, "size": 1},
+            {"name": 1, "extension": 1, "size": 1, "store": 1, "AmazonS3.path": 1},
         )
         if not upload:
             raise Missing
+        if upload["store"] == "AmazonS3:Uploads":
+            key = upload.get("AmazonS3", {}).get("path", "")
+            parts = key.split("/") if isinstance(key, str) else []
+            if len(parts) != 5 or parts[1:3] != ["uploads", room_id] or parts[-1] != file_id or not all(map(valid_id, parts)):
+                raise Missing
+            return upload, key
         extension = upload.get("extension")
         if extension and (not isinstance(extension, str) or not EXTENSION.fullmatch(extension)):
             raise Missing
@@ -117,7 +130,7 @@ def article(room_id, post, thread_link=False):
     body = escape(post.get("msg") or "")
     url = channel_url(room_id)
     files = "".join(
-        f'<li>{link(f"{url}/files/{post["_id"]}/{file["_id"]}", file.get("name") or "Download attachment")}</li>'
+        f'<li>{link(url + "/files/" + post["_id"] + "/" + file["_id"], file.get("name") or "Download attachment")}</li>'
         for file in post_files(post)
     )
     files = f'<ul class="files">{files}</ul>' if files else ""
@@ -151,7 +164,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy",
-                         "default-src 'none'; style-src 'self'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'")
+                         "default-src 'none'; style-src 'self'; font-src 'self'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'")
 
     def send(self, body, content_type="text/html; charset=utf-8", status=HTTPStatus.OK):
         self.response_headers(status, content_type, len(body))
@@ -167,7 +180,7 @@ class Handler(BaseHTTPRequestHandler):
             self.route()
         except (Missing, ValueError, FileNotFoundError):
             self.send_error(404)
-        except PyMongoError:
+        except (PyMongoError, StorageUnavailable):
             self.send_error(503)
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             pass
@@ -240,22 +253,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def download(self, room_id, message_id, file_id):
         reader = self.server.reader
-        upload, path = reader.attachment(room_id, message_id, file_id)
-        try:
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        except OSError as error:
-            if error.errno in (errno.ENOENT, errno.ELOOP, errno.ENOTDIR):
-                raise Missing from error
-            raise
-        with os.fdopen(fd, "rb") as file:
-            info = os.fstat(file.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_size != upload.get("size"):
+        upload, location = reader.attachment(room_id, message_id, file_id)
+        use_object = upload["store"] == "AmazonS3:Uploads"
+        source = reader.objects.open(location, self.command == "HEAD") if use_object else open_local_upload(location)
+        with source as (file, size):
+            if size != upload.get("size"):
                 raise Missing
             # Recheck after opening the file, before sending headers or bytes.
-            if reader.attachment(room_id, message_id, file_id)[0] != upload:
+            if reader.attachment(room_id, message_id, file_id) != (upload, location):
                 raise Missing
             name = quote(upload.get("name") or "attachment", safe="")
-            self.response_headers(HTTPStatus.OK, "application/octet-stream", info.st_size)
+            self.response_headers(HTTPStatus.OK, "application/octet-stream", size)
             self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{name}")
             self.end_headers()
             if self.command != "HEAD":
@@ -263,35 +271,95 @@ class Handler(BaseHTTPRequestHandler):
 
     def page(self, title, body, native=None):
         server = self.server
-        request = urlsplit(self.path)
-        current = server.origin + request._replace(scheme="", netloc="", fragment="").geturl()
+        current = server.origin + urlsplit(self.path)._replace(scheme="", netloc="", fragment="").geturl()
         args = urlencode({"return": current})
-        sign_in = link(f"{server.chat}/sso/signin?{args}", "Sign in", ' class="sign-in" data-sso')
-        signup = link(f"{server.chat}/sso/signup?{args}", "Create account", ' data-sso')
-        native = link(native or "/", "Open in Rocket.Chat")
-        website = link(server.website, "OSAI Defense", ' class="brand"')
-        forum = link(server.forum, "Forum & Wiki")
-        mattermost = link(f"{server.chat}/public/", "Mattermost")
+        # osai_s (Domain of the shared identity) only says which links to offer; it grants nothing.
+        if SHARED_SESSION.search(self.headers.get("Cookie", "")):
+            account = (link(f"{server.auth}/sso/account", "Account")
+                       + link(f"{server.auth}/sso/signout?{args}", "Sign out", " data-sso"))
+        else:
+            account = link(f"{server.auth}/sso/signin?{args}", "Sign in", " data-sso")
+        sites = "".join(link(url, label, ' aria-current="page"' if label == "Rocket.Chat" else "") for url, label in (
+            (f"{server.website}/", "Website"), (f"{server.forum}/", "Forum & Wiki"),
+            (f"{server.chat}/", "Mattermost"), (f"{server.origin}/", "Rocket.Chat")))
+        actions = [] if native is None else [link("/public/", "All public channels")]
+        if native and os.environ.get("OSAI_ROCKET_GUEST_ONLY") != "true":
+            actions.append(link(native, "Open in Rocket.Chat"))
+        actions = f'<p class="actions">{"".join(actions)}</p>' if actions else ""
         self.send(f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{escape(title)} · OSAI Defense</title><link rel="stylesheet" href="/public/reader.css">
 <script src="/public/return.js" defer></script></head><body>
-<header><nav aria-label="OSAI Defense">{website}{forum}{mattermost}<a href="/public">Public channels</a>{native}{sign_in}{signup}</nav></header>
-<main><h1>{escape(title)}</h1>{body}</main></body></html>""".encode())
+<header><nav aria-label="OSAI Defense sites"><div>{sites}</div><div>{account}</div></nav></header>
+<main><h1>{escape(title)}</h1>{actions}{body}</main></body></html>""".encode())
+
+
+@contextmanager
+def open_local_upload(path):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as error:
+        if error.errno in (errno.ENOENT, errno.ELOOP, errno.ENOTDIR):
+            raise Missing from error
+        raise
+    with os.fdopen(fd, "rb") as file:
+        info = os.fstat(file.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise Missing
+        yield file, info.st_size
+
+
+class PrivateObjects:
+    def __init__(self, bucket):
+        import boto3
+        from botocore.config import Config
+        from botocore.exceptions import BotoCoreError, ClientError
+
+        self.bucket = bucket
+        self.client_error = ClientError
+        self.core_error = BotoCoreError
+        self.client = boto3.client(
+            "s3", endpoint_url=os.environ["OSAI_UPLOAD_ENDPOINT"], region_name=os.environ["OSAI_UPLOAD_REGION"],
+            aws_access_key_id=os.environ["OSAI_READER_UPLOAD_ACCESS_KEY"],
+            aws_secret_access_key=os.environ["OSAI_READER_UPLOAD_SECRET_KEY"],
+            config=Config(connect_timeout=3, read_timeout=8, retries={"total_max_attempts": 2},
+                          s3={"addressing_style": "path"}, response_checksum_validation="when_required"),
+        )
+
+    @contextmanager
+    def open(self, key, head):
+        args = {"Bucket": self.bucket, "Key": key}
+        try:
+            result = self.client.head_object(**args) if head else self.client.get_object(**args)
+        except self.client_error as error:
+            if error.response["ResponseMetadata"]["HTTPStatusCode"] == 404:
+                raise Missing from None
+            raise StorageUnavailable from None
+        except self.core_error:
+            raise StorageUnavailable from None
+        body = result.get("Body")
+        try:
+            yield body, result["ContentLength"]
+        finally:
+            if body is not None:
+                body.close()
 
 
 def main():
     client = MongoClient(os.environ["OSAI_READER_MONGO_URL"], timeoutMS=5000, tz_aware=True)
     database = client.get_default_database()
     origins = {name: os.environ[f"OSAI_{name}_URL"].rstrip("/") for name in ("ROCKET", "CHAT", "WWW", "FORUM")}
+    origins["AUTH"] = (os.environ.get("OSAI_AUTH_URL") or origins["CHAT"]).rstrip("/")
     for origin in origins.values():
         parsed = urlsplit(origin)
         if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.path or parsed.query or parsed.fragment:
             raise ValueError("The OSAI origin must be an HTTPS origin")
     server = ThreadingHTTPServer(("0.0.0.0", 3100), Handler)
-    server.reader = Reader(database, Path("/uploads"))
+    bucket = os.environ.get("OSAI_UPLOAD_BUCKET")
+    server.reader = Reader(database, Path("/uploads"), PrivateObjects(bucket) if bucket else None)
     server.origin = origins["ROCKET"]
     server.chat = origins["CHAT"]
+    server.auth = origins["AUTH"]
     server.website = origins["WWW"]
     server.forum = origins["FORUM"]
     server.serve_forever()

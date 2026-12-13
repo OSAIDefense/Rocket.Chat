@@ -76,3 +76,47 @@ body, body *:not(code):not(pre):not(kbd):not(samp):not(code *):not(pre *):not(.k
 .osai-home .osai-links a:hover { border-color: var(--osai-blue); }
 
 :focus-visible { outline: none; box-shadow: 0 0 0 3px var(--osai-paper), 0 0 0 6px var(--osai-blue) !important; }
+
+/* Shared OSAI site bar (osai/sso/session.js), identical to the other three sites. The band is reserved from the
+   first paint so the app never shifts when the bar's links arrive. */
+:root { --osai-bar-h: 45px; }
+#react-root { position: fixed !important; inset: var(--osai-bar-h) 0 0 0 !important; height: auto !important; }
+/* osai/sso/session.js: the previous account stays out of sight while a shared sign-out is applied. */
+.osai-held #react-root { visibility: hidden !important; }
+body::before { content: ''; position: fixed; inset: 0 0 auto 0; height: var(--osai-bar-h); background: var(--osai-ivory);
+  border-bottom: 1px solid var(--osai-rule); box-sizing: border-box; }
+.osai-bar { position: fixed; inset: 0 0 auto 0; z-index: 10; box-sizing: border-box; min-height: var(--osai-bar-h);
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 1rem;
+  /* The other sites' 1240px column and its gutters, so the links start at the same x. */
+  padding-inline: calc(max(0px, (100vw - 1240px) / 2) + clamp(1.1rem, 0.6rem + 2.4vw, 2.5rem));
+  background: var(--osai-ivory); border-bottom: 1px solid var(--osai-rule);
+  font: 600 .875rem/1.2 var(--osai-sans); }
+.osai-bar div { display: flex; flex-wrap: wrap; gap: 0 1rem; }
+.osai-bar a { display: inline-flex; align-items: center; min-height: 44px; padding-inline: 0; border-radius: 4px;
+  color: var(--osai-navy-900) !important; text-decoration: none; }
+/* The site links keep their Public Sans widths (as on the Forum) while a fallback font shows, so Rocket.Chat's link
+   does not move when the web font arrives. */
+.osai-bar a { white-space: nowrap; }
+.osai-bar div:first-child a:nth-child(1) { width: 64px; }
+.osai-bar div:first-child a:nth-child(2) { width: 107px; }
+.osai-bar div:first-child a:nth-child(3) { width: 93px; }
+.osai-bar div:first-child a:nth-child(4) { width: 96px; } /* as on Mattermost */
+/* The account slot likewise (Public Sans 600 at 14px: 55.4, 55.3 and 45.2 px). */
+.osai-bar a[href*='/sso/account'], .osai-bar a[data-osai='signout'] { width: 56px; }
+.osai-bar a[data-osai='signin'] { width: 46px; }
+.osai-bar a:hover { background: #f4efe3; }
+.osai-bar a:focus-visible { outline: 2px solid var(--osai-blue); outline-offset: 1px; box-shadow: none !important; }
+.osai-bar a[aria-current='page'] { color: var(--osai-blue-600) !important; font-weight: 700; }
+/* Narrow screens: the Forum's layout (osaiSiteStrip.module.css @ c47bc92). One row down to 561px; below, the four
+   sites in two columns and the account links stacked on the right, two 44px rows signed in or out, so the band's
+   height is known from the first paint. */
+@media (min-width: 561px) and (max-width: 624px) {
+  .osai-bar, .osai-bar div { column-gap: clamp(8px, 12.5vw - 62px, 16px); }
+}
+@media (max-width: 560px) {
+  :root { --osai-bar-h: 89px; }
+  .osai-bar { flex-wrap: nowrap; column-gap: 16px; }
+  .osai-bar div:first-child { display: grid; grid-template-columns: minmax(93px, max-content) max-content; column-gap: 12px; }
+  .osai-bar div:last-child { flex-direction: column; align-items: flex-end; gap: 0; }
+  .osai-bar div:last-child a { justify-content: flex-end; }
+}

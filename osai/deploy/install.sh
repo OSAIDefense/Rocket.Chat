@@ -92,7 +92,9 @@ fi
 # The app's OAuth client settings (secret values), rebuilt from the pair on every install.
 app_sso="$s/$env-app-sso.env"
 { sudo sed -n -e 's/^OSAI_ROCKET_CLIENT_ID=/Accounts_OAuth_Custom_Osai_id=/p' -e 's/^OSAI_ROCKET_CLIENT_SECRET=/Accounts_OAuth_Custom_Osai_secret=/p' "$client"
-  echo "Accounts_OAuth_Custom_Osai_url=$ROOT_URL"; } | secret_file "$app_sso"
+  # Bootstrap reads underscore keys. Rocket's settings registry overwrites by the exact stored ID.
+  printf '%s\n' "Accounts_OAuth_Custom_Osai_url=$ROOT_URL" \
+    "OVERWRITE_SETTING_Accounts_OAuth_Custom-Osai-url=$ROOT_URL" "OVERWRITE_SETTING_Site_Url=$ROOT_URL"; } | secret_file "$app_sso"
 # Mattermost client credentials (from the chat operator) stay in the adapter only.
 adapter="$s/$env-adapter.env"
 secret_file "$adapter" < "$sso_env"
@@ -184,6 +186,7 @@ EnvironmentFile=$client
 # Listen on the pod interface: rootless pasta forwards published ports there, not to loopback.
 Environment=OSAI_ADAPTER_STATE_DIR=/data OSAI_ROCKET_ADAPTER_HOST=0.0.0.0 OSAI_ROCKET_ADAPTER_PORT=3200 OSAI_ROCKET_BACKEND_URL=http://127.0.0.1:3000
 Environment=OSAI_ROCKET_ORIGIN=$OSAI_ROCKET_URL OSAI_FORUM_ORIGIN=$OSAI_FORUM_URL OSAI_WWW_ORIGIN=$OSAI_WWW_URL
+Environment=OSAI_AUTH_URL=${OSAI_AUTH_URL:-}
 PodmanArgs=--memory=256m --cpus=1
 
 [Service]

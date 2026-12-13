@@ -5,13 +5,40 @@
 }
 * { box-sizing: border-box; }
 body { margin: 0; }
-header { background: white; border-bottom: 1px solid #e3dccb; }
-header nav, main { max-width: 62rem; margin: auto; padding: 1.15rem clamp(1rem, 4vw, 2.4rem); }
-header nav, .pages { display: flex; align-items: center; gap: .75rem 1.4rem; flex-wrap: wrap; }
-header a { color: #0a1730; text-decoration: none; }
-header a:hover { text-decoration: underline; }
-.brand { font-weight: 750; }
-.sign-in { margin-left: auto; background: #1f5fff; color: white; padding: .4rem .8rem; border-radius: .3rem; }
+@font-face { font-family: "Public Sans"; font-weight: 100 900; font-display: swap;
+    src: url(/osai-theme/public-sans-latin-wght-normal.woff2) format("woff2-variations"); }
+@font-face { font-family: "Source Serif 4"; font-weight: 200 900; font-display: swap;
+    src: url(/osai-theme/source-serif-4-latin-opsz-normal.woff2) format("woff2-variations"); }
+header { background: #fbf8f1; border-bottom: 1px solid #e3dccb; }
+header nav { max-width: 1240px; margin: auto; padding-inline: clamp(1.1rem, 0.6rem + 2.4vw, 2.5rem);
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 1rem;
+    font-size: .875rem; font-weight: 600; }
+header nav div { display: flex; flex-wrap: wrap; gap: 0 1rem; }
+header a { display: inline-flex; align-items: center; min-height: 44px; padding-inline: 0; border-radius: 4px;
+    color: #0a1730; text-decoration: none; }
+/* Fixed Public Sans widths, so nothing moves when the web font arrives (as on the Forum and the Rocket.Chat bar). */
+header a { white-space: nowrap; box-sizing: content-box; }
+header nav div:first-child a:nth-child(1) { width: 64px; }
+header nav div:first-child a:nth-child(2) { width: 107px; }
+header nav div:first-child a:nth-child(3) { width: 93px; }
+header nav div:first-child a:nth-child(4) { width: 96px; } /* as on Mattermost */
+header a[href*="/sso/account"], header a[href*="/sso/signout"] { width: 56px; }
+header a[href*="/sso/signin"] { width: 46px; }
+/* Narrow screens: the Forum's layout (see theme/osai.css). */
+@media (min-width: 561px) and (max-width: 624px) {
+    header nav, header nav div { column-gap: clamp(8px, 12.5vw - 62px, 16px); }
+}
+@media (max-width: 560px) {
+    header nav { flex-wrap: nowrap; column-gap: 16px; min-height: 88px; }
+    header nav div:first-child { display: grid; grid-template-columns: minmax(93px, max-content) max-content; column-gap: 12px; }
+    header nav div:last-child { flex-direction: column; align-items: flex-end; gap: 0; }
+    header nav div:last-child a { justify-content: flex-end; }
+}
+header a:hover { background: #f4efe3; }
+header a:focus-visible { outline: 2px solid #1f5fff; outline-offset: 1px; }
+header a[aria-current="page"] { color: #1749cc; font-weight: 700; }
+main { max-width: 62rem; margin: auto; padding-inline: clamp(1rem, 4vw, 2.4rem); }
+.actions { display: flex; gap: .75rem 1.4rem; flex-wrap: wrap; }
 main { padding-block: 2rem 4rem; }
 h1 { font: 650 clamp(2.2rem, 6vw, 4rem)/1.08 "Source Serif 4", Georgia, serif; letter-spacing: -.03em; overflow-wrap: anywhere; }
 a { color: #174acf; text-underline-offset: .18em; }
@@ -22,4 +49,4 @@ a { color: #174acf; text-underline-offset: .18em; }
 .post-meta time, .post-meta small { color: #41536f; font-size: .86rem; }
 .content { white-space: pre-wrap; margin: .6rem 0; }
 .files { margin: .65rem 0; padding-left: 1.15rem; }
-.pages { margin-top: 1.2rem; }
+.pages { margin-top: 1.2rem; display: flex; gap: .75rem 1.4rem; flex-wrap: wrap; }
